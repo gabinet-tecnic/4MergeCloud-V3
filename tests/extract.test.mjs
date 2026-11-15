@@ -2,7 +2,7 @@
 //   node tests/extract.test.mjs
 import assert from 'node:assert/strict';
 import * as THREE from '../three/three.module.js';
-import { meshesToSoup, prepareModel, sliceAt, chainSegments } from '../src/extract/index.js';
+import { meshesToSoup, prepareModel, sliceAt, sliceSeries, chainSegments, analyzeSections, fitCircleRansac, fitMinAreaRect } from '../src/extract/index.js';
 
 // Sala vista des de dins (normals cap a l'interior, com una malla LiDAR):
 // terra y=0, forjat y=3.2, fals sostre (dues cares) a y=2.6 sobre mitja sala, conducte circular Ø0.3
@@ -88,4 +88,46 @@ function syntheticRoom({ yawDeg = 0, tiltDeg = 0 } = {}) {
   }
 }
 
-console.log('PASS: extract — vertical/unitats, rols (terra, forjat, fals sostre, parets), alineació amb gir i inclinació, talls de tub i conducte, unió amb tolerància, talls sobre vèrtexs');
+// 6) Ajustos 2D: cercle sobre un arc de 180° amb soroll; rectangle girat 30°
+{
+  const arc = [];
+  for (let i = 0; i <= 60; i++) { const a = Math.PI * i / 60, n = 0.003 * Math.sin(i * 7.3); arc.push([1 + (0.2 + n) * Math.cos(a), 2 + (0.2 + n) * Math.sin(a)]); }
+  const c = fitCircleRansac(arc);
+  assert.ok(Math.abs(c.r - 0.2) < 0.004 && Math.abs(c.cx - 1) < 0.005 && Math.abs(c.cy - 2) < 0.005, 'cercle per un semicercle');
+  assert.ok(c.coverage > 0.45 && c.coverage < 0.6, 'cobertura ~50 %: ' + c.coverage);
+  const rc = [], a = Math.PI / 6, cs = Math.cos(a), sn = Math.sin(a);
+  for (const [u, v] of [[-0.3, -0.1], [0.3, -0.1], [0.3, 0.1], [-0.3, 0.1]]) rc.push([u * cs - v * sn, u * sn + v * cs]);
+  const pts = []; for (let i = 0; i < 4; i++) for (let t = 0; t < 1; t += 0.05) { const p = rc[i], q = rc[(i + 1) % 4]; pts.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
+  const r = fitMinAreaRect(pts);
+  assert.ok(Math.abs(Math.max(r.w, r.h) - 0.6) < 1e-6 && Math.abs(Math.min(r.w, r.h) - 0.2) < 1e-6, 'rectangle 0,6 × 0,2');
+  assert.ok(r.median < 1e-9 && r.sideCoverage.every((x) => x >= 0.8), 'rectangle perfecte');
+}
+
+// 7) Seccions: tub penjat, conducte penjat, biga enganxada al forjat i pilar terra-sostre
+{
+  const g = new THREE.Group();
+  const room = new THREE.BoxGeometry(10, 3, 8, 40, 12, 32).toNonIndexed();
+  const p = room.attributes.position.array;
+  for (let i = 0; i < p.length; i += 9) for (let k = 0; k < 3; k++) { const t = p[i + 3 + k]; p[i + 3 + k] = p[i + 6 + k]; p[i + 6 + k] = t; }
+  const rm = new THREE.Mesh(room); rm.position.y = 1.5; g.add(rm);
+  const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 7, 32, 28, true)); tube.rotation.x = Math.PI / 2; tube.position.set(-3, 2.6, 0); g.add(tube);
+  const duct = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.25, 7, 5, 3, 28)); duct.position.set(0, 2.625, 0); g.add(duct);
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.41, 8, 3, 4, 32)); beam.position.set(3, 3.01 - 0.205, 0); g.add(beam); // cara superior amagada dins el forjat
+  const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.4, 3, 0.4, 4, 12, 4)); pillar.position.set(1.5, 1.5, 2.5); g.add(pillar);
+  const { frame, slicer } = prepareModel(meshesToSoup(g));
+  const near = (s, u, v) => s.find((x) => Math.hypot(x.center[0] - u, x.center[1] - v) < 0.1);
+  const { sections } = analyzeSections(frame, [sliceAt(slicer, 'z', 0.513)]);
+  const t = near(sections, -3, 2.6), d = near(sections, 0, 2.625), b = near(sections, 3, 2.8);
+  assert.equal(t?.subtype, 'tub_rodo'); assert.ok(Math.abs(t.dims.diameter - 0.2) < 0.01, 'Ø ' + t.dims.diameter);
+  assert.equal(d?.subtype, 'conducte_rectangular'); assert.ok(Math.abs(d.dims.width - 0.5) < 0.01 && Math.abs(d.dims.height - 0.25) < 0.01);
+  assert.ok(d.context.gapTop > 0.2 && !d.context.touchesTop, 'conducte penjat a ' + d.context.gapTop);
+  assert.equal(b?.subtype, 'biga'); assert.ok(b.context.touchesTop && b.context.above.role === 'sostre');
+  assert.equal(frame.surfaces.filter((x) => x.role === 'fals_sostre').length, 0, 'les cares inferiors del tub i el conducte no són fals sostre');
+  for (const s of [t, d, b]) assert.ok(s.confidence >= 0.5, s.subtype + ' confiança ' + s.confidence);
+  const hs = analyzeSections(frame, sliceSeries(slicer, 'y', { step: 0.25 })).sections;
+  const pil = hs.filter((x) => x.subtype === 'pilar' && Math.hypot(x.center[0] - 1.5, x.center[2] - 2.5) < 0.05);
+  assert.ok(pil.length >= 7, 'pilar a tots els talls horitzontals de la banda: ' + pil.length);
+  assert.ok(Math.abs(pil[0].dims.width - 0.4) < 0.01);
+}
+
+console.log('PASS: extract — vertical/unitats, rols (terra, forjat, fals sostre, parets), alineació amb gir i inclinació, talls de tub i conducte, unió amb tolerància, talls sobre vèrtexs, ajust de cercle i rectangle, seccions (tub, conducte, biga, pilar)');

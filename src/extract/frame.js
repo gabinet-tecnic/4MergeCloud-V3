@@ -20,6 +20,12 @@ export const FRAME_DEFAULTS = {
   eps: 0.02,               // distància d'inlier (m)
   ransacIters: 300,
   minPlaneArea: 0.25,      // m² — per sota, s'atura l'extracció en aquella família
+  componentCell: 0.35,     // m — graella de connectivitat: buits < 0,35–0,7 m no separen un pla
+  minComponentArea: 0.05,  // m² — components d'un pla més petits no es guarden com a pla
+  stripMinArea: 0.3,       // m² — franja estreta mínima per considerar-la relleu de forjat/terra
+  plateMaxThickness: 0.25, // m — gruix màxim d'una placa de fals sostre (cara avall + cara amunt)
+  stripMaxOffsetCeiling: 0.20, // m — una franja de forjat ha de ser a ±20 cm d'un forjat ample
+  stripMaxOffsetFloor: 0.08,   // m — una franja de terra, a ±8 cm d'un terra ample
   maxPlanesPerFamily: 40,
   dominantMinArea: 3.0,    // m² — perquè un pla sigui dominant
   dominantMinWidth: 0.8,   // m — amplada mínima de la petjada (descarta cares de conductes/bigues)
@@ -122,6 +128,7 @@ function fitAxisPlane(pts, w, axis) {
 
 /** RANSAC de plans al marc alineat. `aligned` és la sopa ja transformada. */
 export function detectPlanes(aligned, opts = {}) {
+  // (aligned s'usa també per a la petjada dels components)
   const o = { ...FRAME_DEFAULTS, ...opts };
   const st = triangleStats(aligned);
   const { normals: N, areas: A, centroids: C, count } = st;
@@ -182,15 +189,54 @@ export function detectPlanes(aligned, opts = {}) {
       }
       if (inl.length < 3) { cand = cand.filter((t) => Math.abs(C[t * 3 + axis] - best.c) > o.eps); continue; }
 
-      const id = planes.length;
-      const plane = summarizePlane(id, axis, fit, inl, st, o);
-      for (const t of inl) triPlane[t] = id;
-      planes.push(plane);
+      // Un pla RANSAC pot ajuntar trossos coplanaris però separats (p. ex. les cares inferiors de dos
+      // conductes a la mateixa cota). Es parteix en components connexos de la seva petjada, en una
+      // graella de componentCell: salta forats d'~una placa (fals sostre amb plaques retirades).
+      for (const comp of footprintComponents(inl, aligned, axis, o.componentCell)) {
+        let ca = 0; for (const t of comp) ca += A[t];
+        if (ca < o.minComponentArea) continue; // trossets: queden sense pla (triPlane = −1)
+        const id = planes.length;
+        const plane = summarizePlane(id, axis, fit, comp, st, o);
+        for (const t of comp) triPlane[t] = id;
+        planes.push(plane);
+      }
       const inSet = new Set(inl);
       cand = cand.filter((t) => !inSet.has(t));
     }
   }
   return { planes, triPlane, stats: st };
+}
+
+/**
+ * Components connexos (8-veïnatge) de la petjada d'un conjunt de triangles en el pla (u, v).
+ * Cada triangle marca totes les cel·les que toca la seva caixa: robust amb triangles grans o petits.
+ */
+function footprintComponents(tris, soup, axis, cell) {
+  const [iu, iv] = [0, 1, 2].filter((k) => k !== axis);
+  const P = soup.positions, I = soup.index;
+  const cellOf = new Map(); // "i,j" -> índex de node
+  const triCells = [];
+  for (const t of tris) {
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    for (let k = 0; k < 3; k++) { const vi = I[t * 3 + k] * 3; const u = P[vi + iu], v = P[vi + iv]; if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v; }
+    const cs = [];
+    for (let i = Math.floor(u0 / cell); i <= Math.floor(u1 / cell); i++) for (let j = Math.floor(v0 / cell); j <= Math.floor(v1 / cell); j++) {
+      const key = i + ',' + j; if (!cellOf.has(key)) cellOf.set(key, cellOf.size); cs.push(cellOf.get(key));
+    }
+    triCells.push(cs);
+  }
+  const parent = new Int32Array(cellOf.size).map((_, i) => i);
+  const find = (i) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+  for (const [key, id] of cellOf) {
+    const [i, j] = key.split(',').map(Number);
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+      const nb = cellOf.get((i + di) + ',' + (j + dj)); if (nb !== undefined) { const a = find(id), b = find(nb); if (a !== b) parent[a] = b; }
+    }
+  }
+  // Un triangle que toca diverses cel·les les uneix totes (ja són adjacents o solapades)
+  const groups = new Map();
+  tris.forEach((t, k) => { const r = find(triCells[k][0]); (groups.get(r) || groups.set(r, []).get(r)).push(t); });
+  return [...groups.values()];
 }
 
 function summarizePlane(id, axis, fit, inl, st, o) {
@@ -248,7 +294,9 @@ function summarizePlane(id, axis, fit, inl, st, o) {
  * de cada pla, dins la seva petjada:
  *   terra       → cara amunt, res a sota
  *   sostre      → cara avall, res a sobre (si hi ha fals sostre, s'anomena forjat)
- *   fals_sostre → cara avall, geometria a sobre (plenum) i a sota (sala)
+ *   fals_sostre → cara avall, i cara amunt just a sobre (placa) o geometria a sobre (plenum); sala a sota
+ * Les components estretes (no dominants) que són la cara extrema —res a sobre si miren avall,
+ * res a sota si miren amunt— es tracten com a franges de forjat o terra (revoltons, ondulacions).
  */
 export function assignRoles(planes, aligned, triPlane, stats, opts = {}) {
   const o = { ...FRAME_DEFAULTS, ...opts };
@@ -261,7 +309,8 @@ export function assignRoles(planes, aligned, triPlane, stats, opts = {}) {
     const key = Math.floor(C[t * 3] / cell) + ',' + Math.floor(C[t * 3 + 2] / cell);
     (cols.get(key) || cols.set(key, []).get(key)).push(t);
   }
-  const hor = planes.filter((p) => p.orientation === 'horitzontal' && p.dominant);
+  // Plans horitzontals a valorar: els dominants i les "franges" (components estrets) prou grans
+  const hor = planes.filter((p) => p.orientation === 'horitzontal' && (p.dominant || p.area >= o.stripMinArea));
   for (const p of hor) {
     let above = 0, below = 0;
     for (const key of p._coarse) for (const t of cols.get(key) || []) {
@@ -269,13 +318,51 @@ export function assignRoles(planes, aligned, triPlane, stats, opts = {}) {
       const dy = C[t * 3 + 1] - p.offset;
       if (dy > gap) above += A[t]; else if (dy < -gap) below += A[t];
     }
-    p.localAbove = r3(above / p.area); p.localBelow = r3(below / p.area);
+    // Dominants: relatiu a l'àrea del pla. Franges: relatiu a la petjada de columnes (una franja
+    // estreta té poca àrea pròpia i qualsevol soroll proper dispararia la ràtio).
+    const den = p.dominant ? p.area : p._coarse.size * cell * cell;
+    p.localAbove = r3(above / den); p.localBelow = r3(below / den);
   }
+  // Placa: una cara avall amb una cara amunt just a sobre (≤ plateMaxThickness) sobre la mateixa
+  // petjada és una placa prima (fals sostre), encara que el plenum de sobre no s'hagi escanejat.
+  const upFaces = planes.filter((q) => q.orientation === 'horitzontal' && q.facing > 0.3);
+  const plateFraction = (p) => {
+    let hit = 0;
+    for (const key of p._coarse) if (upFaces.some((q) => q.offset > p.offset && q.offset - p.offset <= o.plateMaxThickness && q._coarse.has(key))) hit++;
+    return hit / p._coarse.size;
+  };
   const EMPTY = o.emptySideRatio ?? 0.15;
   for (const p of hor) {
     const upF = p.facing > 0.3, downF = p.facing < -0.3;
+    if (!p.dominant) continue; // franges: després, quan ja hi ha superfícies amples de referència
+    p.plateFraction = r3(plateFraction(p));
     if (upF || (!downF && p.localBelow < EMPTY)) p.role = p.localBelow < EMPTY ? 'terra' : 'cara_superior';
+    else if (p.plateFraction >= 0.3 && p.localBelow > 2 * EMPTY) p.role = 'fals_sostre';
     else if (downF || p.localAbove < EMPTY) p.role = p.localAbove < EMPTY ? 'sostre' : (p.localBelow > 2 * EMPTY ? 'fals_sostre' : 'cara_inferior');
+  }
+  // Fals sostre inferit: un "sostre" sense res escanejat a sobre, a la mateixa cota que un fals sostre
+  // confirmat, quan el model té un sostre/forjat clarament més amunt (el plenum no s'ha escanejat allà).
+  const fcs = hor.filter((p) => p.role === 'fals_sostre');
+  const tops = hor.filter((p) => p.role === 'sostre');
+  for (const p of tops) {
+    const fc = fcs.find((q) => Math.abs(q.offset - p.offset) <= o.groupTol);
+    if (fc && tops.some((q) => q.offset - p.offset >= 0.5)) {
+      p.role = 'fals_sostre'; p.inferred = 'mateixa cota que el fals sostre del pla ' + fc.id + ' i sense plenum escanejat a sobre';
+    }
+  }
+  // Franges estretes (relleu): estructura només si són la cara extrema i són a prop d'una superfície
+  // ampla del mateix rol (revoltons a ±20 cm del forjat; terra a ±8 cm). Descarta tapes de mobiliari
+  // amb el terra ocult a sota i cares soltes del plenum.
+  const wide = hor.filter((p) => p.dominant);
+  for (const p of hor) {
+    if (p.dominant) continue;
+    const upF = p.facing > 0.3, downF = p.facing < -0.3;
+    if (downF && p.localAbove < EMPTY && plateFraction(p) < 0.3
+      && wide.some((q) => (q.role === 'sostre') && Math.abs(q.offset - p.offset) <= o.stripMaxOffsetCeiling)) {
+      p.dominant = true; p.strip = true; p.role = 'sostre';
+    } else if (upF && p.localBelow < EMPTY && wide.some((q) => q.role === 'terra' && Math.abs(q.offset - p.offset) <= o.stripMaxOffsetFloor)) {
+      p.dominant = true; p.strip = true; p.role = 'terra';
+    }
   }
   if (hor.some((p) => p.role === 'fals_sostre')) for (const p of hor) if (p.role === 'sostre') p.role = 'forjat';
   for (const p of planes.filter((q) => q.orientation === 'vertical' && q.dominant)) p.role = 'paret';
