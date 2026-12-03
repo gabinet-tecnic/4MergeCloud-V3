@@ -5935,41 +5935,63 @@ function updateCloudList() {
 
     const pts = document.createElement('span');
     pts.className = 'cloud-pts';
-    pts.textContent = posCount.toLocaleString() + ' pts';
+    // Format compacte (2,2 M) per deixar lloc al nom i al selector Punts|Malla;
+    // el número exacte queda al tooltip.
+    pts.textContent = (posCount >= 1e6 ? (posCount / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' M'
+                     : posCount >= 1e4 ? Math.round(posCount / 1e3).toLocaleString() + ' k'
+                     : posCount.toLocaleString()) + ' pts';
+    pts.title = posCount.toLocaleString() + ' pts';
+
+    const en = window.APP_LANG === 'en';
+    if (!cloud.visible) item.classList.add('is-hidden');
 
     const eye = document.createElement('span');
     eye.className = 'cloud-eye';
     eye.textContent = cloud.visible ? '👁' : '◌';
-    eye.title = cloud.visible ? 'Ocultar' : 'Mostrar';
+    eye.title = cloud.visible ? (en ? 'Hide' : 'Ocultar') : (en ? 'Show (hidden)' : 'Mostrar (ocult)');
     eye.onclick = (e) => { e.stopPropagation(); cloud.visible = !cloud.visible; updateCloudList(); _syncMergeBtn(); };
 
-    // Botó Malla / Núvol (només si el fitxer porta malla — GLB/GLTF)
-    let meshBtn = null;
+    // Selector Punts | Malla (només si el fitxer porta malla — GLB/GLTF/FBX).
+    // Abans era una icona '⋯'/'▦' enganxada a l'ull i amb el mateix estil:
+    // era massa fàcil ocultar el núvol volent veure'n la malla.
+    let modeSel = null;
     if (cloud.userData?.meshView) {
-      meshBtn = document.createElement('span');
-      meshBtn.className = 'cloud-eye';
-      const meshOn = cloud.userData.meshView.visible;
-      meshBtn.textContent = meshOn ? '▦' : '⋯';
-      meshBtn.title = meshOn ? 'Veure com a núvol de punts' : 'Veure com a malla texturada';
-      meshBtn.style.marginRight = '4px';
-      meshBtn.onclick = (e) => {
-        e.stopPropagation();
+      const meshOn = !!cloud.userData.meshView.visible;
+      const setMode = (wantMesh) => {
         const mv = cloud.userData.meshView;
-        mv.visible = !mv.visible;
-        cloud.material.visible = !mv.visible;   // amaga els punts quan es veu la malla
+        if (!mv || mv.visible === wantMesh) return;
+        mv.visible = wantMesh;
+        cloud.material.visible = !wantMesh;   // amaga els punts quan es veu la malla
+        // Canviar de mode sobre un núvol ocult no faria res visible: el mostrem.
+        if (!cloud.visible) { cloud.visible = true; _syncMergeBtn(); }
         updateCloudList();
       };
+      modeSel = document.createElement('span');
+      modeSel.className = 'cloud-mode';
+      for (const [label, wantMesh, tip] of [
+        [en ? 'Points' : 'Punts', false, en ? 'Show as point cloud' : 'Veure com a núvol de punts'],
+        [en ? 'Mesh'   : 'Malla', true,  en ? 'Show as textured mesh' : 'Veure com a malla texturada'],
+      ]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.title = tip;
+        if (wantMesh === meshOn) b.classList.add('active');
+        b.setAttribute('aria-pressed', String(wantMesh === meshOn));
+        b.onclick = (e) => { e.stopPropagation(); setMode(wantMesh); };
+        modeSel.appendChild(b);
+      }
     }
 
     const del = document.createElement('span');
     del.className = 'cloud-del';
     del.textContent = '✕';
-    del.title = 'Eliminar';
+    del.title = en ? 'Delete' : 'Eliminar';
     del.onclick = (e) => { e.stopPropagation(); deleteCloud(cloud); };
 
     item.appendChild(name);
     item.appendChild(pts);
-    if (meshBtn) item.appendChild(meshBtn);
+    if (modeSel) item.appendChild(modeSel);
     item.appendChild(eye);
     item.appendChild(del);
     item.onclick = () => selectCloud(cloud);

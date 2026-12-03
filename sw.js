@@ -1,6 +1,6 @@
 // Service Worker — Merge Cloud PWA
 // redeploy: re-trigger GitHub Pages (deploy encallat)
-const CACHE = 'mergecloud-v79-restore-visible';
+const CACHE = 'mergecloud-v80-mesh-selector';
 
 const ASSETS = [
   './index.html',

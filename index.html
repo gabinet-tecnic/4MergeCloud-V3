@@ -87,6 +87,15 @@
     .cloud-eye:hover { color: #bbb; }
     .cloud-del { color: #b33; cursor: pointer; padding: 2px 5px; font-size: 15px; }
     .cloud-del:hover { color: #f55; }
+    /* Selector Punts | Malla: text explícit, separat de l'ull per no confondre'ls */
+    .cloud-mode { display: inline-flex; flex-shrink: 0; margin-right: 8px; border: 1px solid #3a3f55; border-radius: 4px; overflow: hidden; }
+    .cloud-mode button { font: inherit; font-size: 10px; line-height: 1; padding: 3px 6px; border: 0; background: transparent; color: #889; cursor: pointer; }
+    .cloud-mode button:hover { color: #ddd; background: #262a3a; }
+    .cloud-mode button.active { background: #e07820; color: #111; font-weight: 600; cursor: default; }
+    /* Núvol ocult: nom en gris i ratllat, perquè es vegi a primer cop d'ull */
+    .cloud-item.is-hidden .cloud-name { color: #556; text-decoration: line-through; }
+    .cloud-item.is-hidden .cloud-pts { opacity: .5; }
+    .cloud-item.is-hidden .cloud-eye { color: #e07820; }
 
     /* ── ACCORDION ─────────────────────────────── */
     .acc { border-top: 1px solid #1e2130; }
@@ -1358,7 +1367,7 @@
   <script src="drive.js"></script>
   <script src="privat.js?v=v3-2026102605"></script>
   <script src="ai-agent.js?v=v3-2026102704"></script>
-  <script type="module" src="main.js?v=v3-2026120301"></script>
+  <script type="module" src="main.js?v=v3-2026120302"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
