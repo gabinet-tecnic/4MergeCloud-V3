@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="ca">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="robots" content="noindex">
+<title>4 Merge Cloud · Visor</title>
+<link rel="icon" href="icons/icon.svg">
+<style>
+  :root { --bg:#0f1117; --panel:#171a24; --line:#2a2f42; --txt:#d8dbe6; --mute:#7a8099; --acc:#e07820; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--txt); font:14px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow:hidden; }
+  #view { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+  #top { position:fixed; top:0; left:0; right:0; display:flex; align-items:center; gap:10px; padding:10px 14px; background:linear-gradient(#0f1117ee, #0f111700); pointer-events:none; z-index:5; }
+  #top b { color:var(--acc); font-size:15px; white-space:nowrap; }
+  #fname { color:var(--mute); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #lang { margin-left:auto; pointer-events:auto; display:flex; gap:2px; }
+  #lang button { background:transparent; border:1px solid var(--line); color:var(--mute); font-size:11px; padding:3px 6px; border-radius:4px; cursor:pointer; }
+  #lang button.on { color:#111; background:var(--acc); border-color:var(--acc); }
+
+  #bar { position:fixed; left:50%; bottom:max(14px, env(safe-area-inset-bottom)); transform:translateX(-50%); display:flex; gap:6px; padding:6px; background:var(--panel); border:1px solid var(--line); border-radius:12px; z-index:5; max-width:calc(100vw - 16px); overflow-x:auto; }
+  #bar button { min-width:64px; padding:9px 10px; border:0; border-radius:8px; background:transparent; color:var(--txt); font:inherit; font-size:13px; cursor:pointer; white-space:nowrap; display:flex; flex-direction:column; align-items:center; gap:2px; }
+  #bar button span { font-size:18px; line-height:1; }
+  #bar button:hover { background:#232838; }
+  #bar button.on { background:var(--acc); color:#111; font-weight:600; }
+  #bar button:disabled { opacity:.35; cursor:default; background:transparent; }
+  #bar em { font-style:normal; }
+  @media (max-width: 520px) {
+    #bar { left:8px; right:8px; transform:none; max-width:none; gap:2px; padding:4px; }
+    #bar button { min-width:0; flex:1; padding:8px 2px; font-size:11px; }
+    .panel { bottom:calc(max(14px, env(safe-area-inset-bottom)) + 66px); }
+  }
+
+  .panel { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(max(14px, env(safe-area-inset-bottom)) + 76px); width:min(420px, calc(100vw - 16px)); background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px 14px; z-index:5; display:none; }
+  .panel.show { display:block; }
+  .panel h4 { margin:0 0 8px; font-size:13px; color:var(--acc); font-weight:600; }
+  .row { display:flex; align-items:center; gap:10px; margin:8px 0; }
+  .row label { width:110px; font-size:12px; color:var(--mute); }
+  .row input[type=range] { flex:1; accent-color:var(--acc); }
+  .row .val { width:62px; text-align:right; font-variant-numeric:tabular-nums; font-size:12px; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  .seg button { background:transparent; border:0; color:var(--mute); padding:4px 10px; font:inherit; font-size:12px; cursor:pointer; }
+  .seg button.on { background:var(--acc); color:#111; font-weight:600; }
+  .small { background:transparent; border:1px solid var(--line); color:var(--txt); border-radius:6px; padding:5px 10px; font:inherit; font-size:12px; cursor:pointer; }
+  .hint { font-size:12px; color:var(--mute); margin:4px 0 0; }
+
+  #toast { position:fixed; top:52px; left:50%; transform:translateX(-50%); background:#232838; border:1px solid var(--line); padding:8px 14px; border-radius:8px; font-size:13px; z-index:6; display:none; max-width:calc(100vw - 24px); text-align:center; }
+  #toast.show { display:block; }
+
+  #drop { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; z-index:4; }
+  #drop .box { text-align:center; padding:34px 28px; border:2px dashed var(--line); border-radius:16px; max-width:min(440px, calc(100vw - 32px)); cursor:pointer; }
+  #drop .box:hover, #drop.over .box { border-color:var(--acc); }
+  #drop h2 { margin:0 0 8px; font-size:18px; }
+  #drop p { margin:0; color:var(--mute); font-size:13px; }
+  #drop.hidden { display:none; }
+  #progress { margin-top:14px; height:4px; background:var(--line); border-radius:2px; overflow:hidden; display:none; }
+  #progress div { height:100%; width:0; background:var(--acc); transition:width .15s; }
+
+  .lbl { position:fixed; transform:translate(-50%, -130%); background:#111; color:#fff; border:1px solid var(--acc); border-radius:5px; padding:2px 6px; font-size:12px; font-weight:600; pointer-events:none; white-space:nowrap; z-index:3; font-variant-numeric:tabular-nums; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<div id="top">
+  <b>4 Merge Cloud</b><span id="fname"></span>
+  <div id="lang"><button data-l="ca">CA</button><button data-l="es">ES</button><button data-l="en">EN</button></div>
+</div>
+
+<div id="drop">
+  <div class="box" id="dropBox">
+    <h2 data-t="dropTitle"></h2>
+    <p data-t="dropSub"></p>
+    <div id="progress"><div></div></div>
+  </div>
+  <input type="file" id="file" accept=".glb,.gltf,model/gltf-binary" hidden>
+</div>
+
+<div id="pMeasure" class="panel">
+  <h4 data-t="measure"></h4>
+  <p class="hint" data-t="measureHint"></p>
+  <div class="row"><button class="small" id="mClear" data-t="clear"></button></div>
+</div>
+
+<div id="pCut" class="panel">
+  <h4 data-t="cut"></h4>
+  <div class="row"><label data-t="cutH"></label><input type="range" id="cutH" min="0" max="1000" value="1000"><span class="val" id="cutHv"></span></div>
+  <div class="row"><label data-t="cutV"></label><input type="range" id="cutV" min="0" max="1000" value="1000"><span class="val" id="cutVv"></span></div>
+  <div class="row">
+    <label data-t="cutAxis"></label>
+    <span class="seg" id="cutAxis"><button data-a="x" class="on">X</button><button data-a="z">Z</button></span>
+    <button class="small" id="cutFlip" data-t="flip"></button>
+  </div>
+  <div class="row"><button class="small" id="cutReset" data-t="reset"></button></div>
+  <p class="hint" data-t="cutHint"></p>
+</div>
+
+<div id="bar">
+  <button id="bOrbit" class="on"><span>⟳</span><em data-t="orbit"></em></button>
+  <button id="bMeasure" disabled><span>📏</span><em data-t="measure"></em></button>
+  <button id="bCut" disabled><span>✂</span><em data-t="cut"></em></button>
+  <button id="bTop" disabled><span>▢</span><em data-t="top"></em></button>
+  <button id="bFit" disabled><span>⌖</span><em data-t="fit"></em></button>
+  <button id="bOpen"><span>📂</span><em data-t="open"></em></button>
+</div>
+<div id="toast"></div>
+
+<script type="module">
+import * as THREE from './three/three.module.js';
+import { OrbitControls } from './jsm/controls/OrbitControls.js';
+import { GLTFLoader } from './jsm/loaders/GLTFLoader.js';
+
+// ── Textos ──────────────────────────────────────────────────────────────
+const T = {
+  ca: { dropTitle:'Arrossega aquí el fitxer .glb', dropSub:'o toca per triar-lo del dispositiu',
+        orbit:'Girar', measure:'Mesurar', cut:'Tallar', top:'Planta', view3d:'3D', fit:'Centrar', open:'Obrir',
+        measureHint:'Toca dos punts del model per mesurar la distància. Pots fer-ne tantes com vulguis.',
+        clear:'Esborrar mesures', cutH:'Treure per dalt', cutV:'Tall vertical', cutAxis:'Direcció', flip:'Canviar costat', reset:'Treure talls',
+        cutHint:'Mou "Treure per dalt" cap a l\'esquerra per treure el sostre i veure per dins.',
+        loading:'Carregant…', loadErr:'No s\'ha pogut obrir el fitxer: ', pick1:'Toca el segon punt', noHit:'Toca sobre el model',
+        notGlb:'Només fitxers .glb' },
+  es: { dropTitle:'Arrastra aquí el archivo .glb', dropSub:'o toca para elegirlo del dispositivo',
+        orbit:'Girar', measure:'Medir', cut:'Cortar', top:'Planta', view3d:'3D', fit:'Centrar', open:'Abrir',
+        measureHint:'Toca dos puntos del modelo para medir la distancia. Puedes hacer tantas como quieras.',
+        clear:'Borrar medidas', cutH:'Quitar por arriba', cutV:'Corte vertical', cutAxis:'Dirección', flip:'Cambiar lado', reset:'Quitar cortes',
+        cutHint:'Mueve "Quitar por arriba" hacia la izquierda para quitar el techo y ver por dentro.',
+        loading:'Cargando…', loadErr:'No se ha podido abrir el archivo: ', pick1:'Toca el segundo punto', noHit:'Toca sobre el modelo',
+        notGlb:'Solo archivos .glb' },
+  en: { dropTitle:'Drop the .glb file here', dropSub:'or tap to pick it from your device',
+        orbit:'Orbit', measure:'Measure', cut:'Cut', top:'Top', view3d:'3D', fit:'Fit', open:'Open',
+        measureHint:'Tap two points on the model to measure the distance. Add as many as you like.',
+        clear:'Clear measurements', cutH:'Remove from top', cutV:'Vertical cut', cutAxis:'Direction', flip:'Flip side', reset:'Remove cuts',
+        cutHint:'Slide "Remove from top" to the left to remove the ceiling and see inside.',
+        loading:'Loading…', loadErr:'Could not open the file: ', pick1:'Tap the second point', noHit:'Tap on the model',
+        notGlb:'Only .glb files' },
+};
+const params = new URLSearchParams(location.search);
+let lang = params.get('lang') || (navigator.language || 'ca').slice(0, 2);
+if (!T[lang]) lang = 'ca';
+const t = (k) => T[lang][k] ?? k;
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.querySelectorAll('[data-t]').forEach(el => { el.textContent = t(el.dataset.t); });
+  document.querySelectorAll('#lang button').forEach(b => b.classList.toggle('on', b.dataset.l === lang));
+  document.querySelector('#bTop em').textContent = topView ? t('view3d') : t('top');
+}
+document.querySelectorAll('#lang button').forEach(b => b.onclick = () => { lang = b.dataset.l; applyLang(); });
+
+const $ = (id) => document.getElementById(id);
+let toastTimer;
+function toast(msg, ms = 2200) {
+  const el = $('toast'); el.textContent = msg; el.classList.add('show');
+  clearTimeout(toastTimer); if (ms) toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+}
+
+// ── Escena ──────────────────────────────────────────────────────────────
+const canvas = $('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.localClippingEnabled = true;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0f1117);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 1.2); sun.position.set(3, 10, 5); scene.add(sun);
+const camera = new THREE.PerspectiveCamera(50, 1, 0.01, 2000);
+camera.position.set(6, 6, 6);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.screenSpacePanning = true;
+
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize); resize();
+
+let model = null;
+const box = new THREE.Box3();
+const meshes = [];
+
+// Plans de tall (en coordenades de món; el model es centra a l'origen en carregar)
+const planeH = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);   // conserva y <= h
+const planeV = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);   // conserva x <= v (o z, o l'altre costat)
+let cutAxis = 'x', cutFlip = false, cutHOn = false, cutVOn = false;
+const activePlanes = [];
+
+function setMaterialsClipping() {
+  activePlanes.length = 0;
+  if (cutHOn) activePlanes.push(planeH);
+  if (cutVOn) activePlanes.push(planeV);
+  for (const m of meshes) {
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    mats.forEach(mt => { mt.clippingPlanes = activePlanes.length ? activePlanes.slice() : null; mt.needsUpdate = true; });
+  }
+}
+
+// ── Càrrega ─────────────────────────────────────────────────────────────
+const loader = new GLTFLoader();
+
+function showProgress(f) {
+  const p = $('progress'); p.style.display = 'block'; p.firstElementChild.style.width = Math.round(f * 100) + '%';
+}
+
+async function loadFromBuffer(buf, name) {
+  toast(t('loading'), 0);
+  try {
+    const gltf = await new Promise((res, rej) => loader.parse(buf, '', res, rej));
+    setModel(gltf.scene, name);
+    $('toast').classList.remove('show');
+  } catch (e) {
+    toast(t('loadErr') + (e?.message || e), 6000);
+    $('progress').style.display = 'none';
+  }
+}
+
+async function loadFromUrl(url) {
+  toast(t('loading'), 0);
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const total = +r.headers.get('content-length') || 0;
+    const reader = r.body?.getReader?.();
+    let buf;
+    if (reader && total) {
+      const chunks = []; let got = 0;
+      for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; showProgress(got / total); }
+      const all = new Uint8Array(got); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+      buf = all.buffer;
+    } else {
+      buf = await r.arrayBuffer();
+    }
+    const name = decodeURIComponent((params.get('nom') || url.split('?')[0].split('/').pop() || 'model.glb'));
+    await loadFromBuffer(buf, name);
+  } catch (e) {
+    toast(t('loadErr') + (e?.message || e), 8000);
+    $('progress').style.display = 'none';
+  }
+}
+
+function setModel(root, name) {
+  if (model) { scene.remove(model); clearMeasures(); }
+  meshes.length = 0;
+  root.traverse(o => {
+    if (o.isMesh) {
+      // Els escanejos porten la llum "pintada" a la textura: material sense il·luminació
+      const src = o.material;
+      const map = src?.map || null;
+      const hasVCol = !!o.geometry.getAttribute('color');
+      o.material = map || hasVCol
+        ? new THREE.MeshBasicMaterial({ map, vertexColors: hasVCol && !map, color: map ? 0xffffff : (src?.color || 0xffffff), side: THREE.DoubleSide })
+        : new THREE.MeshLambertMaterial({ color: src?.color || 0xcccccc, side: THREE.DoubleSide });
+      meshes.push(o);
+    } else if (o.isPoints) {
+      o.material.size = o.material.size || 0.02;
+      meshes.push(o);
+    }
+  });
+  // Centra el model a l'origen (evita problemes de precisió amb coordenades grans)
+  box.setFromObject(root);
+  const c = box.getCenter(new THREE.Vector3());
+  root.position.sub(new THREE.Vector3(c.x, c.y, c.z));
+  root.updateMatrixWorld(true);
+  box.setFromObject(root);
+  model = root; scene.add(root);
+
+  $('fname').textContent = name || '';
+  $('drop').classList.add('hidden');
+  ['bMeasure', 'bCut', 'bTop', 'bFit'].forEach(id => $(id).disabled = false);
+  resetCuts();
+  topView = false; applyLang();
+  fit();
+}
+
+// Arrossegar / triar fitxer
+const drop = $('drop');
+$('dropBox').onclick = () => $('file').click();
+$('bOpen').onclick = () => $('file').click();
+$('file').onchange = async (e) => { const f = e.target.files[0]; if (f) openFile(f); e.target.value = ''; };
+window.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+window.addEventListener('dragleave', () => drop.classList.remove('over'));
+window.addEventListener('drop', (e) => {
+  e.preventDefault(); drop.classList.remove('over');
+  const f = e.dataTransfer.files[0]; if (f) openFile(f);
+});
+async function openFile(f) {
+  if (!/\.glb$/i.test(f.name)) { toast(t('notGlb')); return; }
+  loadFromBuffer(await f.arrayBuffer(), f.name);
+}
+
+// ── Vistes ──────────────────────────────────────────────────────────────
+let topView = false;
+function fit() {
+  if (!model) return;
+  const size = box.getSize(new THREE.Vector3());
+  const r = Math.max(size.x, size.y, size.z) || 1;
+  // Té en compte l'amplada: en un mòbil vertical el camp horitzontal és el més estret
+  const vFov = THREE.MathUtils.degToRad(camera.fov);
+  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
+  const d = r / (2 * Math.tan(Math.min(vFov, hFov) / 2)) * 1.3;
+  controls.target.set(0, 0, 0);
+  if (topView) camera.position.set(0, d * 1.1, 0.0001);
+  else camera.position.copy(new THREE.Vector3(1, 0.8, 1).normalize().multiplyScalar(d * 1.1));
+  camera.near = Math.max(0.005, r / 2000); camera.far = r * 50; camera.updateProjectionMatrix();
+  controls.update();
+}
+$('bFit').onclick = fit;
+$('bTop').onclick = () => { topView = !topView; applyLang(); fit(); };
+
+// ── Modes (girar / mesurar / tallar) ────────────────────────────────────
+let mode = 'orbit';
+function setMode(m) {
+  mode = m;
+  $('bOrbit').classList.toggle('on', m === 'orbit');
+  $('bMeasure').classList.toggle('on', m === 'measure');
+  $('bCut').classList.toggle('on', m === 'cut');
+  $('pMeasure').classList.toggle('show', m === 'measure');
+  $('pCut').classList.toggle('show', m === 'cut');
+  pending = null; if (pendingDot) { scene.remove(pendingDot); pendingDot = null; }
+}
+$('bOrbit').onclick = () => setMode('orbit');
+$('bMeasure').onclick = () => setMode(mode === 'measure' ? 'orbit' : 'measure');
+$('bCut').onclick = () => setMode(mode === 'cut' ? 'orbit' : 'cut');
+
+// ── Tall ────────────────────────────────────────────────────────────────
+const fmt = (v) => v.toLocaleString(lang, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' m';
+function updateCuts() {
+  if (!model) return;
+  const h = +$('cutH').value / 1000, v = +$('cutV').value / 1000;
+  const yAt = box.min.y + (box.max.y - box.min.y) * h;
+  planeH.constant = yAt; cutHOn = h < 0.999;
+  $('cutHv').textContent = cutHOn ? fmt(yAt - box.min.y) : '—';
+
+  const lo = cutAxis === 'x' ? box.min.x : box.min.z, hi = cutAxis === 'x' ? box.max.x : box.max.z;
+  // v = 1 → sense tall. Amb "canviar costat", el tall entra per l'altre extrem.
+  const at = cutFlip ? hi - (hi - lo) * v : lo + (hi - lo) * v;
+  const n = cutAxis === 'x' ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+  if (!cutFlip) { planeV.normal.copy(n).negate(); planeV.constant = at; }   // conserva coord <= at
+  else          { planeV.normal.copy(n);          planeV.constant = -at; }  // conserva coord >= at
+  cutVOn = v < 0.999;
+  $('cutVv').textContent = cutVOn ? fmt(Math.abs(at - (cutFlip ? hi : lo))) : '—';
+  setMaterialsClipping();
+}
+function resetCuts() { $('cutH').value = 1000; $('cutV').value = 1000; cutFlip = false; updateCuts(); }
+$('cutH').oninput = updateCuts;
+$('cutV').oninput = updateCuts;
+$('cutAxis').querySelectorAll('button').forEach(b => b.onclick = () => {
+  cutAxis = b.dataset.a;
+  $('cutAxis').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+  updateCuts();
+});
+$('cutFlip').onclick = () => { cutFlip = !cutFlip; updateCuts(); };
+$('cutReset').onclick = resetCuts;
+
+// ── Mesura ─────────────────────────────────────────────────────────────
+const raycaster = new THREE.Raycaster();
+raycaster.params.Points.threshold = 0.02;
+const measures = [];          // { line, dots:[a,b], label, a, b }
+let pending = null, pendingDot = null;
+
+function dotAt(p) {
+  const r = Math.max(0.01, box.getSize(new THREE.Vector3()).length() / 160);
+  const d = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 8), new THREE.MeshBasicMaterial({ color: 0xe07820, depthTest: false }));
+  d.position.copy(p); d.renderOrder = 10; scene.add(d); return d;
+}
+function pick(clientX, clientY) {
+  const ndc = new THREE.Vector2((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(meshes, false);
+  // Ignora els punts que queden a la part tallada (invisible)
+  for (const h of hits) if (activePlanes.every(pl => pl.distanceToPoint(h.point) >= 0)) return h.point.clone();
+  return null;
+}
+function addMeasure(a, b) {
+  const geo = new THREE.BufferGeometry().setFromPoints([a, b]);
+  const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xe07820, depthTest: false }));
+  line.renderOrder = 9; scene.add(line);
+  const label = document.createElement('div'); label.className = 'lbl';
+  label.textContent = fmt(a.distanceTo(b));
+  document.body.appendChild(label);
+  measures.push({ line, dots: [pendingDot, dotAt(b)], label, a, b });
+  pendingDot = null;
+}
+function clearMeasures() {
+  for (const m of measures) { scene.remove(m.line); m.dots.forEach(d => scene.remove(d)); m.label.remove(); }
+  measures.length = 0; pending = null;
+  if (pendingDot) { scene.remove(pendingDot); pendingDot = null; }
+}
+$('mClear').onclick = clearMeasures;
+
+// Distingeix "tocar" (mesura) de "arrossegar" (girar la càmera)
+let down = null;
+canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+canvas.addEventListener('pointerup', (e) => {
+  if (!down || mode !== 'measure' || !model) { down = null; return; }
+  const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+  const quick = performance.now() - down.t < 500;
+  down = null;
+  if (moved > 6 || !quick) return;
+  const p = pick(e.clientX, e.clientY);
+  if (!p) { toast(t('noHit')); return; }
+  if (!pending) { pending = p; pendingDot = dotAt(p); toast(t('pick1')); }
+  else { addMeasure(pending, p); pending = null; $('toast').classList.remove('show'); }
+});
+
+// ── Bucle ───────────────────────────────────────────────────────────────
+const tmp = new THREE.Vector3();
+function loop() {
+  requestAnimationFrame(loop);
+  controls.update();
+  renderer.render(scene, camera);
+  for (const m of measures) {
+    tmp.copy(m.a).add(m.b).multiplyScalar(0.5).project(camera);
+    const vis = tmp.z < 1;
+    m.label.style.display = vis ? 'block' : 'none';
+    if (vis) { m.label.style.left = ((tmp.x + 1) / 2 * innerWidth) + 'px'; m.label.style.top = ((1 - tmp.y) / 2 * innerHeight) + 'px'; }
+  }
+}
+loop();
+applyLang();
+
+// ?m=<url del .glb> obre el model directament (per compartir amb un enllaç)
+const src = params.get('m');
+if (src) loadFromUrl(src);
+</script>
+</body>
+</html>
