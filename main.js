@@ -316,6 +316,7 @@ async function attachMeshFromFbx(cloud) {
       // Per FBX, per defecte mostrem la malla i amaguem el núvol
       mv.visible = true;
       cloud.material.visible = false;
+      _applyRestoredMeshMode(cloud);
       _reapplyStoredClips(cloud);
       updateClipPlanes?.();
       updateCloudList?.();
@@ -830,6 +831,7 @@ async function attachMergedMeshFromGlbs(cloud) {
   if (meshGroup.children.length > 0) {
     cloud.add(meshGroup);
     cloud.userData.meshView = meshGroup;
+    _applyRestoredMeshMode(cloud);
     _reapplyStoredClips(cloud);
     updateClipPlanes();
     updateCloudList();
@@ -849,6 +851,7 @@ async function attachMeshFromGlb(cloud) {
     if (mv) {
       cloud.add(mv);
       cloud.userData.meshView = mv;
+      _applyRestoredMeshMode(cloud);
       _reapplyStoredClips(cloud);
       updateClipPlanes();
       updateCloudList();
@@ -856,6 +859,17 @@ async function attachMeshFromGlb(cloud) {
     rebuilt.geometry?.dispose?.();
     rebuilt.material?.dispose?.();
   } catch (e) { diag('⚠ malla no reconstruïda: ' + e.message); }
+}
+
+// Aplica el mode malla/punts desat a la sessió/projecte (si n'hi ha) sobre la
+// malla acabada de reconstruir. Sense això, en reobrir sempre sortien els punts.
+function _applyRestoredMeshMode(cloud) {
+  const want = cloud.userData?._restoreMeshOn;
+  const mv = cloud.userData?.meshView;
+  if (typeof want !== 'boolean' || !mv) return;
+  mv.visible = want;
+  cloud.material.visible = !want;
+  delete cloud.userData._restoreMeshOn;
 }
 
 // Si el núvol porta plans de tall persistents (de talls aplicats abans de desar
@@ -5921,41 +5935,63 @@ function updateCloudList() {
 
     const pts = document.createElement('span');
     pts.className = 'cloud-pts';
-    pts.textContent = posCount.toLocaleString() + ' pts';
+    // Format compacte (2,2 M) per deixar lloc al nom i al selector Punts|Malla;
+    // el número exacte queda al tooltip.
+    pts.textContent = (posCount >= 1e6 ? (posCount / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' M'
+                     : posCount >= 1e4 ? Math.round(posCount / 1e3).toLocaleString() + ' k'
+                     : posCount.toLocaleString()) + ' pts';
+    pts.title = posCount.toLocaleString() + ' pts';
+
+    const en = window.APP_LANG === 'en';
+    if (!cloud.visible) item.classList.add('is-hidden');
 
     const eye = document.createElement('span');
     eye.className = 'cloud-eye';
     eye.textContent = cloud.visible ? '👁' : '◌';
-    eye.title = cloud.visible ? 'Ocultar' : 'Mostrar';
+    eye.title = cloud.visible ? (en ? 'Hide' : 'Ocultar') : (en ? 'Show (hidden)' : 'Mostrar (ocult)');
     eye.onclick = (e) => { e.stopPropagation(); cloud.visible = !cloud.visible; updateCloudList(); _syncMergeBtn(); };
 
-    // Botó Malla / Núvol (només si el fitxer porta malla — GLB/GLTF)
-    let meshBtn = null;
+    // Selector Punts | Malla (només si el fitxer porta malla — GLB/GLTF/FBX).
+    // Abans era una icona '⋯'/'▦' enganxada a l'ull i amb el mateix estil:
+    // era massa fàcil ocultar el núvol volent veure'n la malla.
+    let modeSel = null;
     if (cloud.userData?.meshView) {
-      meshBtn = document.createElement('span');
-      meshBtn.className = 'cloud-eye';
-      const meshOn = cloud.userData.meshView.visible;
-      meshBtn.textContent = meshOn ? '▦' : '⋯';
-      meshBtn.title = meshOn ? 'Veure com a núvol de punts' : 'Veure com a malla texturada';
-      meshBtn.style.marginRight = '4px';
-      meshBtn.onclick = (e) => {
-        e.stopPropagation();
+      const meshOn = !!cloud.userData.meshView.visible;
+      const setMode = (wantMesh) => {
         const mv = cloud.userData.meshView;
-        mv.visible = !mv.visible;
-        cloud.material.visible = !mv.visible;   // amaga els punts quan es veu la malla
+        if (!mv || mv.visible === wantMesh) return;
+        mv.visible = wantMesh;
+        cloud.material.visible = !wantMesh;   // amaga els punts quan es veu la malla
+        // Canviar de mode sobre un núvol ocult no faria res visible: el mostrem.
+        if (!cloud.visible) { cloud.visible = true; _syncMergeBtn(); }
         updateCloudList();
       };
+      modeSel = document.createElement('span');
+      modeSel.className = 'cloud-mode';
+      for (const [label, wantMesh, tip] of [
+        [en ? 'Points' : 'Punts', false, en ? 'Show as point cloud' : 'Veure com a núvol de punts'],
+        [en ? 'Mesh'   : 'Malla', true,  en ? 'Show as textured mesh' : 'Veure com a malla texturada'],
+      ]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.title = tip;
+        if (wantMesh === meshOn) b.classList.add('active');
+        b.setAttribute('aria-pressed', String(wantMesh === meshOn));
+        b.onclick = (e) => { e.stopPropagation(); setMode(wantMesh); };
+        modeSel.appendChild(b);
+      }
     }
 
     const del = document.createElement('span');
     del.className = 'cloud-del';
     del.textContent = '✕';
-    del.title = 'Eliminar';
+    del.title = en ? 'Delete' : 'Eliminar';
     del.onclick = (e) => { e.stopPropagation(); deleteCloud(cloud); };
 
     item.appendChild(name);
     item.appendChild(pts);
-    if (meshBtn) item.appendChild(meshBtn);
+    if (modeSel) item.appendChild(modeSel);
     item.appendChild(eye);
     item.appendChild(del);
     item.onclick = () => selectCloud(cloud);
@@ -6801,6 +6837,7 @@ function _serializeCloud(cloud, includeBigBytes) {
   return {
     name: cloud.name || 'Núvol',
     visible: cloud.visible !== false,
+    meshOn: !!cloud.userData?.meshView?.visible,   // recorda si es veia la malla texturada o els punts
     matrix: Array.from(cloud.matrix.elements),
     size: cloud.material?.size ?? 3,
     sizeAttenuation: cloud.material?.sizeAttenuation ?? false,   // clau: sense això els punts es veien com a blobs de món
@@ -6828,6 +6865,7 @@ function _deserializeCloud(d) {
   const cloud = new THREE.Points(g, mat);
   cloud.name = d.name || 'Núvol';
   cloud.visible = d.visible !== false;
+  if (typeof d.meshOn === 'boolean') cloud.userData._restoreMeshOn = d.meshOn;
   if (d.matrix && d.matrix.length === 16) {
     cloud.matrix.fromArray(d.matrix);
     cloud.matrix.decompose(cloud.position, cloud.quaternion, cloud.scale);
@@ -7095,6 +7133,13 @@ async function restoreSession() {
         else if (cloud.userData?.glbBytes) attachMeshFromGlb(cloud);
         else if (cloud.userData?.fbxBytes) attachMeshFromFbx(cloud);
       }
+      // Si tots els núvols estaven ocults (👁 → ◌) en tancar, en reobrir la
+      // pantalla quedava buida i semblava que s'havia perdut el treball.
+      // Els tornem a mostrar: una vista buida no és mai útil a l'arrencada.
+      if (clouds.length && clouds.every(c => c.visible === false)) {
+        clouds.forEach(c => { c.visible = true; });
+        diag('sessió: tots els núvols estaven ocults → es tornen a mostrar');
+      }
       const last = clouds[clouds.length - 1];
       selectCloud(last);
       updateCloudList(); updateRaycasterThreshold(); onWindowResize(); fitCameraToObject(last);
@@ -7147,7 +7192,7 @@ function _buildProjectData() {
   return {
     format: '4mc-project', version: 1, t: s.t,
     clouds: s.clouds.map(c => ({
-      name: c.name, visible: c.visible, matrix: c.matrix, size: c.size,
+      name: c.name, visible: c.visible, meshOn: c.meshOn, matrix: c.matrix, size: c.size,
       pos: _f32ToB64(c.pos), col: c.col ? _f32ToB64(c.col) : null,
       glb: c.glb ? _u8ToB64(c.glb) : null,
       fbx: c.fbx ? _u8ToB64(c.fbx) : null,
@@ -7176,7 +7221,7 @@ function _serializeProjectSafely() {
       const s = _collectSession(false);
       const data = { format:'4mc-project', version:1, t: s.t,
         clouds: s.clouds.map(c => ({
-          name:c.name, visible:c.visible, matrix:c.matrix, size:c.size,
+          name:c.name, visible:c.visible, meshOn:c.meshOn, matrix:c.matrix, size:c.size,
           pos: _f32ToB64(c.pos), col: c.col ? _f32ToB64(c.col) : null,
           glb:null, fbx:null, glbList:null,
         })),
@@ -7232,7 +7277,7 @@ async function loadProject(file) {
   if (!data || data.format !== '4mc-project') throw new Error('No és un projecte .4mc vàlid');
   for (const cd of (data.clouds || [])) {
     const cloud = _deserializeCloud({
-      name: cd.name, visible: cd.visible, matrix: cd.matrix, size: cd.size,
+      name: cd.name, visible: cd.visible, meshOn: cd.meshOn, matrix: cd.matrix, size: cd.size,
       pos: _b64ToF32(cd.pos), col: cd.col ? _b64ToF32(cd.col) : null,
       glb: cd.glb ? _b64ToU8(cd.glb) : null,
       fbx: cd.fbx ? _b64ToU8(cd.fbx) : null,
