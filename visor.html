@@ -84,6 +84,7 @@
 
 <div id="pCut" class="panel">
   <h4 data-t="cut"></h4>
+  <div class="row"><label data-t="cutL"></label><input type="range" id="cutL" min="0" max="1000" value="0"><span class="val" id="cutLv"></span></div>
   <div class="row"><label data-t="cutH"></label><input type="range" id="cutH" min="0" max="1000" value="1000"><span class="val" id="cutHv"></span></div>
   <div class="row"><label data-t="cutV"></label><input type="range" id="cutV" min="0" max="1000" value="1000"><span class="val" id="cutVv"></span></div>
   <div class="row">
@@ -115,22 +116,25 @@ const T = {
   ca: { dropTitle:'Arrossega aquí el fitxer .glb', dropSub:'o toca per triar-lo del dispositiu',
         orbit:'Girar', measure:'Mesurar', cut:'Tallar', top:'Planta', view3d:'3D', fit:'Centrar', open:'Obrir',
         measureHint:'Toca dos punts del model per mesurar la distància. Pots fer-ne tantes com vulguis.',
-        clear:'Esborrar mesures', cutH:'Treure per dalt', cutV:'Tall vertical', cutAxis:'Direcció', flip:'Canviar costat', reset:'Treure talls',
-        cutHint:'Mou "Treure per dalt" cap a l\'esquerra per treure el sostre i veure per dins.',
+        clear:'Esborrar mesures', cutL:'Treure per baix', cutH:'Treure per dalt', ceil:'Sostre', cutV:'Tall vertical', cutAxis:'Direcció', flip:'Canviar costat', reset:'Treure talls',
+        cutHint:'Instal·lacions del sostre: mou "Treure per baix" cap a la dreta i toca "Sostre" per mirar-les des de sota.',
+        autoCut:'Tall per baix a {h} per veure el sostre (ajusta\'l a Tallar)',
         loading:'Carregant…', loadErr:'No s\'ha pogut obrir el fitxer: ', pick1:'Toca el segon punt', noHit:'Toca sobre el model',
         notGlb:'Només fitxers .glb' },
   es: { dropTitle:'Arrastra aquí el archivo .glb', dropSub:'o toca para elegirlo del dispositivo',
         orbit:'Girar', measure:'Medir', cut:'Cortar', top:'Planta', view3d:'3D', fit:'Centrar', open:'Abrir',
         measureHint:'Toca dos puntos del modelo para medir la distancia. Puedes hacer tantas como quieras.',
-        clear:'Borrar medidas', cutH:'Quitar por arriba', cutV:'Corte vertical', cutAxis:'Dirección', flip:'Cambiar lado', reset:'Quitar cortes',
-        cutHint:'Mueve "Quitar por arriba" hacia la izquierda para quitar el techo y ver por dentro.',
+        clear:'Borrar medidas', cutL:'Quitar por abajo', cutH:'Quitar por arriba', ceil:'Techo', cutV:'Corte vertical', cutAxis:'Dirección', flip:'Cambiar lado', reset:'Quitar cortes',
+        cutHint:'Instalaciones del techo: mueve "Quitar por abajo" hacia la derecha y toca "Techo" para verlas desde abajo.',
+        autoCut:'Corte por abajo a {h} para ver el techo (ajústalo en Cortar)',
         loading:'Cargando…', loadErr:'No se ha podido abrir el archivo: ', pick1:'Toca el segundo punto', noHit:'Toca sobre el modelo',
         notGlb:'Solo archivos .glb' },
   en: { dropTitle:'Drop the .glb file here', dropSub:'or tap to pick it from your device',
         orbit:'Orbit', measure:'Measure', cut:'Cut', top:'Top', view3d:'3D', fit:'Fit', open:'Open',
         measureHint:'Tap two points on the model to measure the distance. Add as many as you like.',
-        clear:'Clear measurements', cutH:'Remove from top', cutV:'Vertical cut', cutAxis:'Direction', flip:'Flip side', reset:'Remove cuts',
-        cutHint:'Slide "Remove from top" to the left to remove the ceiling and see inside.',
+        clear:'Clear measurements', cutL:'Remove from bottom', cutH:'Remove from top', ceil:'Ceiling', cutV:'Vertical cut', cutAxis:'Direction', flip:'Flip side', reset:'Remove cuts',
+        cutHint:'Ceiling services: slide "Remove from bottom" to the right and tap "Ceiling" to look at them from below.',
+        autoCut:'Bottom cut at {h} to see the ceiling (adjust it in Cut)',
         loading:'Loading…', loadErr:'Could not open the file: ', pick1:'Tap the second point', noHit:'Tap on the model',
         notGlb:'Only .glb files' },
 };
@@ -142,7 +146,9 @@ function applyLang() {
   document.documentElement.lang = lang;
   document.querySelectorAll('[data-t]').forEach(el => { el.textContent = t(el.dataset.t); });
   document.querySelectorAll('#lang button').forEach(b => b.classList.toggle('on', b.dataset.l === lang));
-  document.querySelector('#bTop em').textContent = topView ? t('view3d') : t('top');
+  const next = [['▢', 'top'], ['◓', 'ceil'], ['◇', 'view3d']][viewMode];
+  document.querySelector('#bTop span').textContent = next[0];
+  document.querySelector('#bTop em').textContent = t(next[1]);
 }
 document.querySelectorAll('#lang button').forEach(b => b.onclick = () => { lang = b.dataset.l; applyLang(); });
 
@@ -180,12 +186,14 @@ const meshes = [];
 
 // Plans de tall (en coordenades de món; el model es centra a l'origen en carregar)
 const planeH = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);   // conserva y <= h
+const planeL = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);    // conserva y >= l
 const planeV = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);   // conserva x <= v (o z, o l'altre costat)
-let cutAxis = 'x', cutFlip = false, cutHOn = false, cutVOn = false;
+let cutAxis = 'x', cutFlip = false, cutHOn = false, cutLOn = false, cutVOn = false;
 const activePlanes = [];
 
 function setMaterialsClipping() {
   activePlanes.length = 0;
+  if (cutLOn) activePlanes.push(planeL);
   if (cutHOn) activePlanes.push(planeH);
   if (cutVOn) activePlanes.push(planeV);
   for (const m of meshes) {
@@ -267,7 +275,7 @@ function setModel(root, name) {
   $('drop').classList.add('hidden');
   ['bMeasure', 'bCut', 'bTop', 'bFit'].forEach(id => $(id).disabled = false);
   resetCuts();
-  topView = false; applyLang();
+  viewMode = 0; applyLang();
   fit();
 }
 
@@ -288,7 +296,7 @@ async function openFile(f) {
 }
 
 // ── Vistes ──────────────────────────────────────────────────────────────
-let topView = false;
+let viewMode = 0;   // 0 = 3D, 1 = planta (des de dalt), 2 = sostre (des de sota)
 function fit() {
   if (!model) return;
   const size = box.getSize(new THREE.Vector3());
@@ -298,13 +306,22 @@ function fit() {
   const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
   const d = r / (2 * Math.tan(Math.min(vFov, hFov) / 2)) * 1.3;
   controls.target.set(0, 0, 0);
-  if (topView) camera.position.set(0, d * 1.1, 0.0001);
+  if (viewMode === 1) camera.position.set(0, d * 1.1, 0.0001);
+  else if (viewMode === 2) camera.position.set(0, -d * 1.1, 0.0001);
   else camera.position.copy(new THREE.Vector3(1, 0.8, 1).normalize().multiplyScalar(d * 1.1));
   camera.near = Math.max(0.005, r / 2000); camera.far = r * 50; camera.updateProjectionMatrix();
   controls.update();
 }
 $('bFit').onclick = fit;
-$('bTop').onclick = () => { topView = !topView; applyLang(); fit(); };
+$('bTop').onclick = () => {
+  viewMode = (viewMode + 1) % 3;
+  // Des de sota, el terra tapa el sostre: si no hi ha tall per baix, en posem un a mitja alçada
+  if (viewMode === 2 && +$('cutL').value === 0) {
+    $('cutL').value = 500; updateCuts();
+    toast(t('autoCut').replace('{h}', $('cutLv').textContent), 4000);
+  }
+  applyLang(); fit();
+};
 
 // ── Modes (girar / mesurar / tallar) ────────────────────────────────────
 let mode = 'orbit';
@@ -327,6 +344,10 @@ function updateCuts() {
   if (!model) return;
   const h = +$('cutH').value / 1000, v = +$('cutV').value / 1000;
   const yAt = box.min.y + (box.max.y - box.min.y) * h;
+  const l = +$('cutL').value / 1000;
+  const yLo = box.min.y + (box.max.y - box.min.y) * l;
+  planeL.constant = -yLo; cutLOn = l > 0.001;
+  $('cutLv').textContent = cutLOn ? fmt(yLo - box.min.y) : '—';
   planeH.constant = yAt; cutHOn = h < 0.999;
   $('cutHv').textContent = cutHOn ? fmt(yAt - box.min.y) : '—';
 
@@ -340,7 +361,8 @@ function updateCuts() {
   $('cutVv').textContent = cutVOn ? fmt(Math.abs(at - (cutFlip ? hi : lo))) : '—';
   setMaterialsClipping();
 }
-function resetCuts() { $('cutH').value = 1000; $('cutV').value = 1000; cutFlip = false; updateCuts(); }
+function resetCuts() { $('cutL').value = 0; $('cutH').value = 1000; $('cutV').value = 1000; cutFlip = false; updateCuts(); }
+$('cutL').oninput = updateCuts;
 $('cutH').oninput = updateCuts;
 $('cutV').oninput = updateCuts;
 $('cutAxis').querySelectorAll('button').forEach(b => b.onclick = () => {
